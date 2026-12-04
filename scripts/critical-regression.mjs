@@ -78,9 +78,9 @@ assert.ok(stockCode.includes('const deleteProduct=async()=>'),'Exclusão real de
 assert.ok(stockCode.includes('deleteProtection(p)')&&stockCode.includes('STORAGE_KEYS.sales')&&stockCode.includes('STORAGE_KEYS.movements'),'Exclusão exige checagem do histórico');
 assert.ok(stockCode.includes("deleteConfirmation.trim()!==String(p.sku||p.name).trim()"),'Exclusão exige confirmação por código');
 assert.ok(stockCode.includes('luxdecor-deleted-seed-ids-v1'),'Produtos excluídos não devem reaparecer ao importar');
-assert.ok(cashierCode.includes("const[openValue,setOpenValue]=useState('');"),'Caixa não pode iniciar com R$ 200 de fundo implícito');
-assert.ok(cashierCode.includes("currentRole()==='Administrador'&&<div className=\"pdv-optional-opening\""),'Apenas administrador vê opção de fundo inicial');
-assert.ok(cashierCode.includes('const opening=Math.max(0,Number(openValue)||0)'), 'Caixa deve abrir normalmente com R$ 0,00');
+assert.ok(cashierCode.includes('const opening=0;'),'Abertura sem fundo informado');
+assert.ok(!cashierCode.includes('pdv-optional-opening'),'Sem campos de abertura');
+assert.ok(cashierCode.includes('runCashAction(openCash)')&&cashierCode.includes('runCashAction(closeCash)'),'Abertura e fechamento diretos');
 const productsNoFiscal=read('src/pages/Products.jsx');
 assert.ok(!productsNoFiscal.includes('quick-ncm-search')&&!productsNoFiscal.includes('NCM pendente'),'O cadastro não deve pedir NCM');
 assert.ok(!read('src/pages/Finance.jsx').includes('Financeiro & Fiscal'),'Financeiro não deve exibir módulo Fiscal');
