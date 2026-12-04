@@ -10,14 +10,15 @@ const input=[
  {id:'archived',name:'Sofá Antigo',stockType:'Mostruário',active:false,stock:2},
  {id:'no-type',name:'Sofá Sem Tipo',active:true,stock:4},
 ];
-assert.deepEqual(pdvProducts(input).map(x=>x.id),['show-1','show-2']);
+assert.deepEqual(pdvProducts(input).map(x=>x.id),['show-1','show-2','store-1','no-type']);
 assert.equal(eligibleForPdv(null),false);
-assert.equal(eligibleForPdv(input[2]),false);
+assert.equal(eligibleForPdv(input[2]),true);
 assert.equal(eligibleForPdv(input[3]),false);
+assert.equal(eligibleForPdv(input[4]),true);
 const cash=fs.readFileSync(new URL('../src/pages/Cashier.jsx',import.meta.url),'utf8');
-assert.ok(cash.includes('if(!eligibleForPdv(p))return false;'),'PDV deve filtrar estoque geral');
-assert.ok(cash.includes("if(!eligibleForPdv(p))return toast("),'Carrinho não deve aceitar estoque geral');
-assert.ok(cash.includes('return !eligibleForPdv(p)||'),'Checkout deve impedir venda fora de Mostruário');
+assert.ok(cash.includes('if(!eligibleForPdv(p))return false;'),'PDV deve filtrar produtos inativos');
+assert.ok(cash.includes("if(!eligibleForPdv(p))return toast("),'Carrinho deve bloquear produtos inativos');
+assert.ok(cash.includes('return !eligibleForPdv(p)||'),'Checkout deve validar produto ativo e disponibilidade');
 const finance=fs.readFileSync(new URL('../src/pages/Finance.jsx',import.meta.url),'utf8');
 assert.ok(finance.includes("await commitLocalTransaction('finance-save-confirmed'"),'Financeiro deve confirmar a persistência');
 assert.ok(finance.includes('if(!result.ok)'),'Financeiro deve tratar falhas de persistência');
@@ -36,4 +37,4 @@ const cashierDates=fs.readFileSync(new URL('../src/pages/Cashier.jsx',import.met
 assert.ok(cashierDates.includes('addMonthsClamped(isoToday(),idx+1)'),'Parcelas do PDV devem respeitar o fim do mês');
 const financeDates=fs.readFileSync(new URL('../src/pages/Finance.jsx',import.meta.url),'utf8');
 assert.ok(financeDates.includes('addMonthsClamped(form.due,r+i)'),'Parcelas do Financeiro devem respeitar o fim do mês');
-console.log('OK: PDV Mostruário, Financeiro confirmado, pedidos atômicos e vencimentos em meses curtos.');
+console.log('OK: PDV estoque geral e mostruário, Financeiro confirmado, pedidos atômicos e vencimentos em meses curtos.');

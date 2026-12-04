@@ -190,7 +190,7 @@ export default function Cashier({sales,setSales,products,setProducts,clients,set
 
   const add=(p,confirmedOrder=false)=>{
     if(!session)return toast('Abra o caixa antes de iniciar uma venda.','warning','Caixa fechado');
-    if(!eligibleForPdv(p))return toast('Apenas peças classificadas como Mostruário podem ser vendidas diretamente no PDV.','warning','Produto indisponível');
+    if(!eligibleForPdv(p))return toast('Produto inativo ou não cadastrado.','warning','Produto indisponível');
     if(availableFor(p)<=0&&!p.madeToOrder)return toast('Produto sem estoque disponível.','warning','Estoque');
     // Itens sem preço podem ser selecionados, com valor informado na etapa de pagamento.
     const order=confirmedOrder||Boolean(p.madeToOrder);
@@ -519,7 +519,7 @@ export default function Cashier({sales,setSales,products,setProducts,clients,set
           <div className="pdv-categories">{categories.map(c=><button key={c} className={category===c?'active':''} onClick={()=>setCategory(c)}>{c}</button>)}</div>
         </div>
         <div className="panel pdv-products-panel">
-          <div className="pdv-section-head"><div><b>Mostruário disponível</b><small>{filtered.length} resultado(s)</small></div><span>Toque no produto para vender ou solicitar sob encomenda</span></div>
+          <div className="pdv-section-head"><div><b>Produtos do estoque e mostruário</b><small>{filtered.length} resultado(s)</small></div><span>Toque no produto para vender ou solicitar sob encomenda</span></div>
           <div className="pdv-product-list">{filtered.map(p=>{const available=availableFor(p),low=available<=Number(p.minStock||0);return <button className="pdv-product-row" key={p.id} onClick={()=>add(p)} disabled={!session||(available<=0&&!p.madeToOrder)}><span className="pdv-product-code">{(p.name||'P').slice(0,2).toUpperCase()}</span><span className="pdv-product-main"><b>{p.name}</b><small>{p.sku} · {[p.variant,p.color,p.category||'Sem categoria'].filter(Boolean).join(' · ')}</small></span><span className={`pdv-stock ${low?'low':''}`}><small>{available<=0&&!p.madeToOrder?'Sem estoque':p.madeToOrder||orderNeeded(p)?'Sob encomenda':'Disponível'}</small><b>{available<=0&&!p.madeToOrder?'Indisponível':p.inventoryPending?'Conferir estoque':p.madeToOrder?'Sob pedido':`${available} ${p.unit||'UN'}`}</b></span><strong>{Number(p.price)>0?money(p.price):'Preço pendente'}</strong><Plus size={17}/></button>})}{!filtered.length&&<div className="cash-empty"><Search size={28}/><b>Nenhum produto encontrado</b><span>Revise a busca ou escolha outra categoria.</span></div>}</div>
         </div>
       </div>
