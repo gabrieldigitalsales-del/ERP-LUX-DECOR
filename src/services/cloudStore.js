@@ -67,3 +67,22 @@ export function availableLegacyKeys(){
  }
  return keys;
 }
+
+// Append a customer against the current server revision; never replace another device's additions.
+export function appendCloudClient(client){
+ const key='luxdecor-clients-v12';
+ const task=queue.catch(()=>{}).then(async()=>{
+  const session=await ensureFreshCloudSession();
+  if(!session.member?.tenant_owner_id)throw Error('Perfil Lux Decor não ativado.');
+  for(let attempt=0;attempt<3;attempt++){
+   const page=await api('/rest/v1/erpluxdecor_documents?select=document_value,revision&tenant_owner_id=eq.'+encodeURIComponent(session.member.tenant_owner_id)+'&document_key=eq.'+key,{token:session.access_token});
+   const doc=page?.[0];const current=doc?JSON.parse(String(doc.document_value)):[];
+   if(!Array.isArray(current))throw Error('Cadastro de clientes inválido no banco.');
+   const existing=current.find(x=>x.id===client.id||(client.doc&&String(x.doc||'').replace(/\\D/g,'')===String(client.doc).replace(/\\D/g,'')));
+   if(existing&&existing.id!==client.id)throw Error('Já existe cliente com este CPF. Selecione o cadastro existente.');
+   if(existing){records.set(key,JSON.stringify(current));versions.set(key,Number(doc.revision)||0);lastError=null;show('saved');return current;}
+   const next=[client,...current];versions.set(key,Number(doc?.revision)||0);
+   try{await commitCloudDocuments({[key]:JSON.stringify(next)});return next}catch(error){if(!String(error.message).includes('CONFLITO')||attempt===2)throw error;}
+  }
+ });queue=task;task.catch(error=>{lastError=error;show('error',error.message)});return task;
+}

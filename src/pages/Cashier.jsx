@@ -18,7 +18,7 @@ import{addAudit}from'../utils/audit';
 import{safeRead,safeWrite,createLocalSnapshot,commitLocalTransaction,STORAGE_KEYS}from'../utils/storage';
 import{uid,nextSequence}from'../utils/ids';
 import{can,currentRole}from'../utils/permissions';
-import{getCloudSession}from'../utils/cloudAuth';import{activeSalespeople,sellerByName,sellerCommission,sellerDiscountLimit,verifySellerPin}from'../utils/commercial';import{checkManagerPin}from'../utils/managerPin';
+import{getCloudSession,cloudConfigured}from'../utils/cloudAuth';import{appendCloudClient}from'../services/cloudStore';import{activeSalespeople,sellerByName,sellerCommission,sellerDiscountLimit,verifySellerPin}from'../utils/commercial';import{checkManagerPin}from'../utils/managerPin';
 import{formatCustomerAddress,customerAddressFields,isValidCep}from'../utils/customerAddress';
 
 const paymentOptions=['Dinheiro','Pix','Cartão de crédito','Cartão de débito','Transferência','Permuta','Boleto','Crediário','Crédito da loja'];
@@ -41,7 +41,7 @@ const localDateCode=()=>new Intl.DateTimeFormat('en-CA',{timeZone:BRAZIL_TZ,year
 const formatLocalDateTime=(value=new Date())=>new Intl.DateTimeFormat('pt-BR',{timeZone:BRAZIL_TZ,dateStyle:'short',timeStyle:'medium'}).format(value instanceof Date?value:new Date(value));
 const receiptSettings=()=>({name:erpStorage.getItem('luxdecor-company-name')||'Lux Decor',cnpj:erpStorage.getItem('luxdecor-company-cnpj')||'',address:erpStorage.getItem('luxdecor-company-address')||'',phone:erpStorage.getItem('luxdecor-company-phone')||'',width:erpStorage.getItem('luxdecor-receipt-width')||'80'});
 
-export default function Cashier({sales,setSales,products,setProducts,clients,setClients,setFinance,setMovements,setInvoices}){
+export default function Cashier({active=true,sales,setSales,products,setProducts,clients,setClients,setFinance,setMovements,setInvoices}){
   const[session,setSession]=useLocal(STORAGE_KEYS.cashSession,null);
   const[cashLog,setCashLog]=useLocal(STORAGE_KEYS.cashLog,[]);
   const[held,setHeld]=useLocal(STORAGE_KEYS.held,[]);
@@ -82,6 +82,8 @@ export default function Cashier({sales,setSales,products,setProducts,clients,set
   const[moveValue,setMoveValue]=useState('');
   const[moveNote,setMoveNote]=useState('');
   const[clientOpen,setClientOpen]=useState(false);
+  const[clientSaving,setClientSaving]=useState(false);
+  const clientSaveLock=useRef(false);
   const[newClient,setNewClient]=useState({name:'',address:'',email:'',doc:'',phone:'',street:'',number:'',neighborhood:'',cep:'',complement:'',city:'',state:''});
   const[checkoutOpen,setCheckoutOpen]=useState(false);
   const[paymentRows,setPaymentRows]=useState([{type:'Dinheiro',amount:'',acquirer:'',nsu:'',installments:1}]);
@@ -177,6 +179,7 @@ export default function Cashier({sales,setSales,products,setProducts,clients,set
   },[todayCashSales]);
 
   useEffect(()=>{
+    if(!active)return;
     const fn=e=>{
       if(e.key==='F4'){e.preventDefault();searchRef.current?.focus()}
       if(e.key==='F8'){e.preventDefault();if(cart.length)openCheckout()}
@@ -185,7 +188,7 @@ export default function Cashier({sales,setSales,products,setProducts,clients,set
     };
     addEventListener('keydown',fn);
     return()=>removeEventListener('keydown',fn);
-  },[cart,total,session]);
+  },[cart,total,session,active]);
 
   const availableFor=p=>Math.max(0,(Number(p?.stock)||0)-(Number(p?.reserved)||0));
   const orderNeeded=p=>p?.inventoryPending===true&&availableFor(p)>0&&!p?.madeToOrder;
@@ -288,9 +291,13 @@ export default function Cashier({sales,setSales,products,setProducts,clients,set
     const id=uid('client');
     const fields=customerAddressFields(newClient);
     const c={id,name:newClient.name.trim(),...fields,address:formatCustomerAddress(newClient),email:newClient.email.trim(),doc:newClient.doc.trim(),phone:newClient.phone.trim(),total:0};
-    const nextClients=[c,...clients];
-    const tx=await commitLocalTransaction('cash-quick-client',{[STORAGE_KEYS.clients]:nextClients});
-    if(!tx.ok)return toast('Não foi possível salvar o cliente.','warning','Cliente');
+    if(clientSaveLock.current)return;
+    clientSaveLock.current=true;setClientSaving(true);
+    let nextClients;
+    try{
+      if(cloudConfigured())nextClients=await appendCloudClient(c);
+      else{nextClients=[c,...safeRead(STORAGE_KEYS.clients,[])];const tx=await commitLocalTransaction('cash-quick-client',{[STORAGE_KEYS.clients]:nextClients});if(!tx.ok)throw tx.error||Error('Falha ao salvar cliente.');}
+    }catch(error){toast(error.message||'Não foi possível salvar o cliente.','warning','Cliente');return}finally{clientSaveLock.current=false;setClientSaving(false)}
     setClients?.(nextClients);setClient(c.name);setNewClient({name:'',address:'',email:'',doc:'',phone:'',street:'',number:'',neighborhood:'',cep:'',complement:'',city:'',state:''});setClientOpen(false);
     addAudit('Cliente rápido criado','Caixa',c.name);toast('Cliente cadastrado e selecionado.','success','Cliente');
   };
@@ -566,7 +573,7 @@ export default function Cashier({sales,setSales,products,setProducts,clients,set
       <div className="panel pdv-session-summary"><h3>Resumo de hoje</h3><div><span>Vendas concluídas<b>{todayCashSales.length}</b></span><span>Faturamento do dia<b>{money(todayRevenue)}</b></span><strong>Ticket médio<b>{money(todayCashSales.length?todayRevenue/todayCashSales.length:0)}</b></strong></div><h4>Vendas por vendedor</h4><div className="pdv-seller-summary">{dailySellerSummary.length?dailySellerSummary.map(([name,value])=><span key={name}>{name}<b>{money(value)}</b></span>):<small>Nenhuma venda hoje.</small>}</div></div>
     </div>}
 
-    {orderTarget&&<Modal title="Adicionar sob encomenda" subtitle={orderTarget.name} onClose={()=>setOrderTarget(null)}>
+    {active&&orderTarget&&<Modal title="Adicionar sob encomenda" subtitle={orderTarget.name} onClose={()=>setOrderTarget(null)}>
       <div className="lux-pdv-order-confirm">
         <p>{orderTarget.inventoryPending?'A quantidade física deste produto ainda não foi conferida.':'Não há quantidade disponível para pronta-entrega.'}</p>
         <p>Deseja incluir este item como <b>sob encomenda</b>? A venda gerará uma pendência de entrega, sem diminuir o estoque físico.</p>
@@ -580,7 +587,7 @@ export default function Cashier({sales,setSales,products,setProducts,clients,set
 
 
 
-    {checkoutOpen&&<Modal size="large" title="Finalizar venda" subtitle={`${seller||'Sem vendedora'} · ${client||'Consumidor final'} · ${money(total)}`} onClose={()=>!finalizing&&setCheckoutOpen(false)} preventBackdropClose={finalizing}>
+    {active&&checkoutOpen&&<Modal size="large" title="Finalizar venda" subtitle={`${seller||'Sem vendedora'} · ${client||'Consumidor final'} · ${money(total)}`} onClose={()=>!finalizing&&setCheckoutOpen(false)} preventBackdropClose={finalizing}>
       <div className="pdv-checkout pdv-checkout-v2171">
         <div className="pdv-payment-side">
           {cart.some(i=>i.manualPrice||i.pricePending||!(Number(i.price)>0))&&
@@ -616,9 +623,9 @@ export default function Cashier({sales,setSales,products,setProducts,clients,set
       </div>
     </Modal>}
 
-    {sellerPinOpen&&<Modal title="PIN da vendedora" subtitle={pendingSeller} onClose={()=>{setSellerPinOpen(false);setPendingSeller('');setSellerPin('')}}><label className="form-field"><span>PIN rápido</span><input autoFocus type="password" inputMode="numeric" maxLength="6" value={sellerPin} onChange={e=>setSellerPin(e.target.value.replace(/\D/g,''))} onKeyDown={e=>{if(e.key==='Enter'){if(verifySellerPin(pendingSeller,sellerPin)){setSeller(pendingSeller);setSellerPinOpen(false);setPendingSeller('');setSellerPin('')}else toast('PIN da vendedora inválido.','warning','Vendedora')}}}/></label><div className="modal-actions"><button className="primary" onClick={()=>{if(!verifySellerPin(pendingSeller,sellerPin))return toast('PIN da vendedora inválido.','warning','Vendedora');setSeller(pendingSeller);setSellerPinOpen(false);setPendingSeller('');setSellerPin('')}}>Confirmar vendedora</button></div></Modal>}
+    {active&&sellerPinOpen&&<Modal title="PIN da vendedora" subtitle={pendingSeller} onClose={()=>{setSellerPinOpen(false);setPendingSeller('');setSellerPin('')}}><label className="form-field"><span>PIN rápido</span><input autoFocus type="password" inputMode="numeric" maxLength="6" value={sellerPin} onChange={e=>setSellerPin(e.target.value.replace(/\D/g,''))} onKeyDown={e=>{if(e.key==='Enter'){if(verifySellerPin(pendingSeller,sellerPin)){setSeller(pendingSeller);setSellerPinOpen(false);setPendingSeller('');setSellerPin('')}else toast('PIN da vendedora inválido.','warning','Vendedora')}}}/></label><div className="modal-actions"><button className="primary" onClick={()=>{if(!verifySellerPin(pendingSeller,sellerPin))return toast('PIN da vendedora inválido.','warning','Vendedora');setSeller(pendingSeller);setSellerPinOpen(false);setPendingSeller('');setSellerPin('')}}>Confirmar vendedora</button></div></Modal>}
 
-    {clientOpen&&<Modal title="Cadastrar cliente" subtitle="Informações para a venda e a entrega dos móveis." onClose={()=>setClientOpen(false)}>
+    {active&&clientOpen&&<Modal title="Cadastrar cliente" subtitle="Informações para a venda e a entrega dos móveis." onClose={()=>setClientOpen(false)}>
       <div className="form-grid">
         <label className="form-field wide"><span>Nome completo</span><input autoFocus autoComplete="name" required value={newClient.name} onChange={e=>setNewClient({...newClient,name:e.target.value})} placeholder="Nome do cliente"/></label>
         <label className="form-field wide"><span>Rua / Avenida</span><input autoComplete="address-line1" value={newClient.street} onChange={e=>setNewClient({...newClient,street:e.target.value})} placeholder="Nome da rua ou avenida"/></label>
@@ -632,16 +639,16 @@ export default function Cashier({sales,setSales,products,setProducts,clients,set
         <label className="form-field"><span>CPF</span><input inputMode="numeric" autoComplete="off" maxLength={14} value={newClient.doc} onChange={e=>setNewClient({...newClient,doc:e.target.value})} placeholder="000.000.000-00"/></label>
         <label className="form-field wide"><span>Telefone / WhatsApp</span><input type="tel" autoComplete="tel" value={newClient.phone} onChange={e=>setNewClient({...newClient,phone:e.target.value})} placeholder="(31) 99999-9999"/></label>
       </div>
-      <div className="modal-actions"><button className="primary" onClick={saveClient}><UserPlus size={15}/>Cadastrar e selecionar</button></div>
+      <div className="modal-actions"><button className="primary" onClick={saveClient} disabled={clientSaving}><UserPlus size={15}/>{clientSaving?'Salvando...':'Cadastrar e selecionar'}</button></div>
     </Modal>}
 
-    {returnSale&&<Modal size="large" title={`Troca / devolução · Venda #${returnSale.id}`} subtitle="Selecione somente os itens e quantidades que retornaram." onClose={()=>setReturnSale(null)}><div className="return-modal-list">{(returnSale.items||[]).map(i=>{const previous=(returnSale.returns||[]).flatMap(r=>r.items||[]).filter(x=>String(x.productId)===String(i.productId)).reduce((s,x)=>s+(Number(x.qty)||0),0);const available=Math.max(0,(Number(i.qty)||0)-previous);return <div key={i.productId}><span><b>{i.name}</b><small>{i.sku||'Sem SKU'} · vendido {i.qty} · já devolvido {previous}</small></span><label>Qtd.<input type="number" min="0" max={available} value={returnQty[i.productId]||0} onChange={e=>setReturnQty({...returnQty,[i.productId]:Math.max(0,Math.min(available,Number(e.target.value)||0))})}/></label><strong>{money((Number(i.price)||0)*(Number(returnQty[i.productId])||0))}</strong></div>})}</div><label className="form-field wide"><span>Motivo da devolução</span><input value={returnReason} onChange={e=>setReturnReason(e.target.value)} placeholder="Ex.: troca por outro modelo, desistência, avaria..."/></label><div className="modal-actions"><button className="secondary" onClick={()=>setReturnSale(null)}>Cancelar</button><button className="primary" onClick={confirmReturn}><RefreshCcw size={15}/>Confirmar devolução</button></div></Modal>}
+    {active&&returnSale&&<Modal size="large" title={`Troca / devolução · Venda #${returnSale.id}`} subtitle="Selecione somente os itens e quantidades que retornaram." onClose={()=>setReturnSale(null)}><div className="return-modal-list">{(returnSale.items||[]).map(i=>{const previous=(returnSale.returns||[]).flatMap(r=>r.items||[]).filter(x=>String(x.productId)===String(i.productId)).reduce((s,x)=>s+(Number(x.qty)||0),0);const available=Math.max(0,(Number(i.qty)||0)-previous);return <div key={i.productId}><span><b>{i.name}</b><small>{i.sku||'Sem SKU'} · vendido {i.qty} · já devolvido {previous}</small></span><label>Qtd.<input type="number" min="0" max={available} value={returnQty[i.productId]||0} onChange={e=>setReturnQty({...returnQty,[i.productId]:Math.max(0,Math.min(available,Number(e.target.value)||0))})}/></label><strong>{money((Number(i.price)||0)*(Number(returnQty[i.productId])||0))}</strong></div>})}</div><label className="form-field wide"><span>Motivo da devolução</span><input value={returnReason} onChange={e=>setReturnReason(e.target.value)} placeholder="Ex.: troca por outro modelo, desistência, avaria..."/></label><div className="modal-actions"><button className="secondary" onClick={()=>setReturnSale(null)}>Cancelar</button><button className="primary" onClick={confirmReturn}><RefreshCcw size={15}/>Confirmar devolução</button></div></Modal>}
 
     <ConfirmDialog open={confirmHold} title="Suspender venda" message="A venda ficará salva para continuar depois, sem baixar o estoque." details={[`${units} unidade(s)`,money(total)]} confirmLabel="Suspender venda" onConfirm={holdSale} onCancel={()=>setConfirmHold(false)}/>
     <ConfirmDialog open={confirmClear} title="Limpar venda atual" message="Todos os itens, cliente, desconto e observação serão removidos da venda atual." details={[`${units} unidade(s)`,money(total)]} confirmLabel="Limpar venda" onConfirm={clearSale} onCancel={()=>setConfirmClear(false)}/>
 
-    <SidePanel open={!!closeReport} title="Fechamento concluído" subtitle={closeReport?.sessionCode||'Resumo da sessão'} onClose={()=>setCloseReport(null)}>{closeReport&&<div className="sale-detail-panel"><div className="detail-status"><CheckCircle2 size={18}/><span><b>Caixa encerrado</b><small>{formatLocalDateTime(closeReport.closedAt)} · {closeReport.operator||'—'}</small></span></div><div className="detail-block"><span>Vendas <b>{money(closeReport.sessionRevenue)}</b></span><span>Esperado <b>{money(closeReport.expected)}</b></span><span>Contado <b>{closeReport.actual==null?'Não conferido':money(closeReport.actual)}</b></span><span>Diferença <b>{closeReport.difference==null?'Não apurada':money(closeReport.difference)}</b></span></div><h4>Vendas por vendedora</h4>{(closeReport.sellerSummary||[]).map(([name,value])=><div className="detail-item" key={name}><span>{name}</span><b>{money(value)}</b></div>)}<h4>Formas de pagamento</h4>{(closeReport.paymentSummary||[]).map(([type,value])=><div className="detail-item" key={type}><span>{type}</span><b>{money(value)}</b></div>)}{(closeReport.acquirerSummary||[]).length>0&&<><h4>Adquirentes</h4>{closeReport.acquirerSummary.map(([name,value])=><div className="detail-item" key={name}><span>{name}</span><b>{money(value)}</b></div>)}</>}{(closeReport.cardInstallmentSummary||[]).length>0&&<><h4>Crédito por parcelas</h4>{closeReport.cardInstallmentSummary.map(([name,value])=><div className="detail-item" key={name}><span>{name}</span><b>{money(value)}</b></div>)}</>}<div className="detail-block"><span>Taxas previstas <b>- {money(closeReport.paymentFees||0)}</b></span><span>Líquido previsto <b>{money(closeReport.netExpected??closeReport.sessionRevenue)}</b></span></div><button className="primary full" onClick={()=>printCloseReport(closeReport)}><Printer size={14}/>Imprimir fechamento térmico</button></div>}</SidePanel>
+    <SidePanel open={active&&!!closeReport} title="Fechamento concluído" subtitle={closeReport?.sessionCode||'Resumo da sessão'} onClose={()=>setCloseReport(null)}>{closeReport&&<div className="sale-detail-panel"><div className="detail-status"><CheckCircle2 size={18}/><span><b>Caixa encerrado</b><small>{formatLocalDateTime(closeReport.closedAt)} · {closeReport.operator||'—'}</small></span></div><div className="detail-block"><span>Vendas <b>{money(closeReport.sessionRevenue)}</b></span><span>Esperado <b>{money(closeReport.expected)}</b></span><span>Contado <b>{closeReport.actual==null?'Não conferido':money(closeReport.actual)}</b></span><span>Diferença <b>{closeReport.difference==null?'Não apurada':money(closeReport.difference)}</b></span></div><h4>Vendas por vendedora</h4>{(closeReport.sellerSummary||[]).map(([name,value])=><div className="detail-item" key={name}><span>{name}</span><b>{money(value)}</b></div>)}<h4>Formas de pagamento</h4>{(closeReport.paymentSummary||[]).map(([type,value])=><div className="detail-item" key={type}><span>{type}</span><b>{money(value)}</b></div>)}{(closeReport.acquirerSummary||[]).length>0&&<><h4>Adquirentes</h4>{closeReport.acquirerSummary.map(([name,value])=><div className="detail-item" key={name}><span>{name}</span><b>{money(value)}</b></div>)}</>}{(closeReport.cardInstallmentSummary||[]).length>0&&<><h4>Crédito por parcelas</h4>{closeReport.cardInstallmentSummary.map(([name,value])=><div className="detail-item" key={name}><span>{name}</span><b>{money(value)}</b></div>)}</>}<div className="detail-block"><span>Taxas previstas <b>- {money(closeReport.paymentFees||0)}</b></span><span>Líquido previsto <b>{money(closeReport.netExpected??closeReport.sessionRevenue)}</b></span></div><button className="primary full" onClick={()=>printCloseReport(closeReport)}><Printer size={14}/>Imprimir fechamento térmico</button></div>}</SidePanel>
 
-    <SidePanel open={!!detailSale} title={detailSale?`Venda #${detailSale.id}`:''} subtitle="Resumo completo da operação" onClose={()=>setDetailSale(null)}>{detailSale&&<div className="sale-detail-panel"><div className="detail-status"><CheckCircle2 size={18}/><span><b>{detailSale.status}</b><small>{detailSale.date} · {detailSale.seller}</small></span></div><div className="detail-block"><span>Cliente <b>{detailSale.client}</b></span><span>Pagamento <b>{detailSale.payment}</b></span><span>Total <b>{money(detailSale.total)}</b></span><span>Comissão <b>{money(detailSale.commission||0)}</b></span></div><h4>Pagamentos</h4>{(detailSale.paymentDetails||[]).map((p,i)=><div className="detail-item" key={`${p.type}-${i}`}><span>{p.type}<small>{p.type==='Cartão de crédito'?`${p.installments||1}x de ${money((Number(p.amount)||0)/(Number(p.installments)||1))}${p.acquirer?` · ${p.acquirer}`:''}`:p.acquirer||p.nsu||''}</small></span><b>{money(p.amount)}</b></div>)}<h4>Itens</h4>{(detailSale.items||[]).map(i=><div className="detail-item" key={i.productId}><span>{i.qty}x {i.name}<small>{i.sku}</small></span><b>{money(i.price*i.qty)}</b></div>)}<div className="detail-actions-stack"><button className="secondary full" onClick={()=>openReturn(detailSale)} disabled={detailSale.status==='Devolvida'}><RefreshCcw size={14}/>Troca / devolução</button><button className="primary full" onClick={()=>printReceipt(detailSale)}><Printer size={14}/>Imprimir cupom térmico</button></div></div>}</SidePanel>
+    <SidePanel open={active&&!!detailSale} title={detailSale?`Venda #${detailSale.id}`:''} subtitle="Resumo completo da operação" onClose={()=>setDetailSale(null)}>{detailSale&&<div className="sale-detail-panel"><div className="detail-status"><CheckCircle2 size={18}/><span><b>{detailSale.status}</b><small>{detailSale.date} · {detailSale.seller}</small></span></div><div className="detail-block"><span>Cliente <b>{detailSale.client}</b></span><span>Pagamento <b>{detailSale.payment}</b></span><span>Total <b>{money(detailSale.total)}</b></span><span>Comissão <b>{money(detailSale.commission||0)}</b></span></div><h4>Pagamentos</h4>{(detailSale.paymentDetails||[]).map((p,i)=><div className="detail-item" key={`${p.type}-${i}`}><span>{p.type}<small>{p.type==='Cartão de crédito'?`${p.installments||1}x de ${money((Number(p.amount)||0)/(Number(p.installments)||1))}${p.acquirer?` · ${p.acquirer}`:''}`:p.acquirer||p.nsu||''}</small></span><b>{money(p.amount)}</b></div>)}<h4>Itens</h4>{(detailSale.items||[]).map(i=><div className="detail-item" key={i.productId}><span>{i.qty}x {i.name}<small>{i.sku}</small></span><b>{money(i.price*i.qty)}</b></div>)}<div className="detail-actions-stack"><button className="secondary full" onClick={()=>openReturn(detailSale)} disabled={detailSale.status==='Devolvida'}><RefreshCcw size={14}/>Troca / devolução</button><button className="primary full" onClick={()=>printReceipt(detailSale)}><Printer size={14}/>Imprimir cupom térmico</button></div></div>}</SidePanel>
   </section>;
 }
